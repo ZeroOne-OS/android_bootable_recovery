@@ -201,17 +201,20 @@ int TextMenu::DrawItems(int x, int y, int screen_width, bool long_press) const {
   // Bar, row step, and scrollbar share this height. It matches MenuItemHeight().
   const int item_height = padding + char_height_ + padding;
 
+  const int card_gap = std::max(2, padding / 7);
   for (size_t i = MenuStart(); i < MenuEnd(); ++i) {
     const bool selected = i == static_cast<size_t>(selection());
     draw_funcs_.SetColor(selected ? (long_press ? UIElement::MENU_SEL_BG_ACTIVE
                                                 : UIElement::MENU_SEL_BG)
                                   : UIElement::MENU_BG);
 
-    draw_funcs_.DrawHighlightBar(bar_x, y + offset, bar_width, item_height,
-                                 i == MenuStart(), i + 1 == MenuEnd());
+    // Individual ZeroOne Bento pill cards; outer item_height stays unchanged for touch hit-testing.
+    draw_funcs_.DrawHighlightBar(bar_x, y + offset + card_gap, bar_width,
+                                 std::max(1, item_height - card_gap * 2),
+                                 true /* round_top */, true /* round_bottom */);
 
     draw_funcs_.SetColor(selected ? UIElement::MENU_SEL_FG : UIElement::MENU);
-    draw_funcs_.DrawTextLine(text_x, y + offset, TextItem(i), false /* bold */);
+    draw_funcs_.DrawTextLine(text_x, y + offset, TextItem(i), selected /* bold */);
     offset += item_height;
   }
 
@@ -592,43 +595,49 @@ void ScreenRecoveryUI::draw_foreground_locked() {
 /* Monochrome menu: white chrome, black selected text. */
 void ScreenRecoveryUI::SetColor(UIElement e) const {
   switch (e) {
-    // 25% steps: red -> orange -> yellow -> green.
+    // 25% steps: ZeroOne refined coral -> amber -> sky cyan -> emerald.
     case UIElement::BATTERY_CRITICAL:
-      gr_color(0xf9, 0x00, 0x00, 255);
+      gr_color(0xff, 0x53, 0x70, 255);
       break;
     case UIElement::BATTERY_LOW:
-      gr_color(0xf9, 0xaa, 0x00, 255);
+      gr_color(0xff, 0xb7, 0x4d, 255);
       break;
     case UIElement::BATTERY_MEDIUM:
-      gr_color(0xf9, 0xc2, 0x00, 255);
+      gr_color(0x38, 0xbd, 0xf8, 255);
       break;
     case UIElement::BATTERY_HIGH:
-      gr_color(0x00, 0xf9, 0x00, 255);
+      gr_color(0x34, 0xd3, 0x99, 255);
       break;
     case UIElement::INFO:
+      gr_color(0xb8, 0xc4, 0xd8, 255);
+      break;
     case UIElement::HEADER:
+      gr_color(0x7c, 0xe8, 0xff, 255);
+      break;
     case UIElement::MENU:
+      gr_color(0xee, 0xf2, 0xf8, 255);
+      break;
     case UIElement::MENU_SEL_BG:
     case UIElement::SCROLLBAR:
-      gr_color(255, 255, 255, 255);
+      gr_color(0x00, 0xd4, 0xff, 255);
       break;
     case UIElement::MENU_BG:
-      gr_color(255, 255, 255, 40);
+      gr_color(0x15, 0x19, 0x23, 255);
       break;
     case UIElement::MENU_SEL_BG_ACTIVE:
-      gr_color(204, 204, 204, 255);
+      gr_color(0x7c, 0x5c, 0xff, 255);
       break;
     case UIElement::MENU_SEL_FG:
-      gr_color(0, 0, 0, 255);
+      gr_color(0x07, 0x0b, 0x10, 255);
       break;
     case UIElement::LOG:
-      gr_color(196, 196, 196, 255);
+      gr_color(0x94, 0xa3, 0xb8, 255);
       break;
     case UIElement::TEXT_FILL:
-      gr_color(255, 255, 255, 255);
+      gr_color(0xff, 0xff, 0xff, 255);
       break;
     default:
-      gr_color(255, 255, 255, 255);
+      gr_color(0xff, 0xff, 0xff, 255);
       break;
   }
 }
@@ -761,7 +770,7 @@ void ScreenRecoveryUI::DrawRoundedRect(int x, int y, int width, int height, bool
   const int bottom = std::min(fb_height, y + height);
   if (right <= left || bottom <= top || width <= 0 || height <= 0) return;
 
-  const int radius = std::min(PixelsFromDp(12), std::min(width, height) / 2);
+  const int radius = std::min(PixelsFromDp(16), std::min(width, height) / 2);
   for (int row = top; row < bottom; ++row) {
     const int relative_y = row - y;
     int inset = 0;
@@ -782,8 +791,8 @@ void ScreenRecoveryUI::DrawRoundedRect(int x, int y, int width, int height, bool
 
 void ScreenRecoveryUI::DrawScrollBar(int y, int height) const {
   int x = ScreenWidth() - margin_width_;
-  int width = 8;
-  gr_fill(x - width, y, x, y + height);
+  int width = std::max(6, PixelsFromDp(3));
+  DrawRoundedRect(x - width, y, width, height, true, true);
 }
 
 void ScreenRecoveryUI::DrawFill(int x, int y, int w, int h) const {
@@ -895,8 +904,33 @@ void ScreenRecoveryUI::draw_menu_and_text_buffer_locked(
 
     int x = margin_width_ + kMenuIndent;
     if (!title_lines_.empty()) {
-      SetColor(UIElement::INFO);
-      y += DrawTextLines(x, y, title_lines_);
+      const int pad = MenuItemPadding();
+      const int card_x = pad;
+      const int card_w = std::max(0, ScreenWidth() - pad * 2);
+      const int card_pad_v = std::max(8, pad / 2);
+      const int lines_h = static_cast<int>(title_lines_.size()) * (char_height_ + 4);
+      const int card_h = lines_h + card_pad_v * 2;
+      // Subtle ZeroOne Bento info card with electric cyan left accent strip
+      gr_color(0x10, 0x14, 0x1e, 255);
+      DrawRoundedRect(card_x, y, card_w, card_h, true, true);
+      const int strip_w = std::max(4, PixelsFromDp(3));
+      const int strip_inset = std::max(10, card_pad_v);
+      gr_color(0x00, 0xd4, 0xff, 255);
+      DrawRoundedRect(card_x + std::max(10, pad / 3), y + strip_inset, strip_w,
+                      std::max(4, card_h - strip_inset * 2), true, true);
+
+      const int info_text_x = std::max(x, card_x + pad / 2 + strip_w + PixelsFromDp(6));
+      int ty_info = y + card_pad_v;
+      for (size_t ti = 0; ti < title_lines_.size(); ++ti) {
+        if (ti == 0) {
+          gr_color(0xee, 0xf4, 0xff, 255);
+          ty_info += DrawTextLine(info_text_x, ty_info, title_lines_[ti], true);
+        } else {
+          SetColor(UIElement::INFO);
+          ty_info += DrawTextLine(info_text_x, ty_info, title_lines_[ti], false);
+        }
+      }
+      y += card_h + std::max(10, pad / 2);
     }
     y += menu_->DrawHeader(x, y);
     menu_start_y_ = y + 12; // Skip horizontal rule and some margin
@@ -934,8 +968,9 @@ void ScreenRecoveryUI::draw_battery_capacity_locked() {
   if (is_battery_less || batt_capacity_ < 0) return;
 
   int x;
-  // Sit on the title row, under the logo, inset the same way as the menu.
-  int y = margin_height_ + gr_get_height(lineage_logo_.get());
+  // Sit inside the top row of the ZeroOne Bento info card under the logo.
+  const int card_pad_v = std::max(8, MenuItemPadding() / 2);
+  int y = margin_height_ + gr_get_height(lineage_logo_.get()) + card_pad_v;
   int icon_x, icon_y, icon_h, icon_w;
 
   // Battery status
@@ -982,7 +1017,7 @@ void ScreenRecoveryUI::draw_battery_capacity_locked() {
     icon_h = char_height_ - (3 * char_height_ / 12);
     int cap_h = icon_h * batt_capacity_ / 100;
     gr_fill(icon_x, icon_y + icon_h - cap_h, icon_x + icon_w, icon_y + icon_h);
-    gr_color(0, 0, 0, 255);
+    gr_color(0x10, 0x14, 0x1e, 255);
     gr_fill(icon_x, icon_y, icon_x + icon_w, icon_y + icon_h - cap_h);
 
     x -= char_width_;  // Separator
