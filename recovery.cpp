@@ -26,6 +26,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -952,16 +953,18 @@ Device::BuiltinAction start_recovery(Device* device, const std::vector<std::stri
     ui->SetStage(st_cur, st_max);
   }
 
-  // Extract the YYYYMMDD / YYYYMMDD_HHMMSS timestamp from the full version string.
-  // Assume the first instance of "-[0-9]{8}-", or "-[0-9]{8}_[0-9]{6}-" in case
-  // LINEAGE_VERSION_APPEND_TIME_OF_DAY is set to true has the desired date.
-  std::string ver = android::base::GetProperty("ro.zeroone.version", "");
-  if (ver.empty()) ver = android::base::GetProperty("ro.derpfest.version", "");
-  std::string release = android::base::GetProperty("ro.zeroone.releasetype", "");
-  if (release.empty()) release = android::base::GetProperty("ro.derpfest.releasetype", "");
+  // ZeroOne is a rolling release: ro.zeroone.display.version is "Rolling-YYYYMMDD".
+  std::string ver = android::base::GetProperty("ro.zeroone.display.version", "");
+  std::string variant = android::base::GetProperty("ro.zeroone.build.variant", "");
+  std::string title = "ZeroOne";
+  if (!ver.empty()) {
+    std::replace(ver.begin(), ver.end(), '-', ' ');
+    title += " " + ver;
+  }
+  if (!variant.empty()) title += " " + variant;
 
   std::vector<std::string> title_lines = {
-    "ZeroOne v" + ver + " " + release,
+    title,
   };
   title_lines.push_back("Product name - " + android::base::GetProperty("ro.product.device", ""));
   if (android::base::GetBoolProperty("ro.build.ab_update", false)) {
