@@ -953,7 +953,8 @@ Device::BuiltinAction start_recovery(Device* device, const std::vector<std::stri
     ui->SetStage(st_cur, st_max);
   }
 
-  // ZeroOne is a rolling release: ro.zeroone.display.version is "Rolling-YYYYMMDD".
+  // ZeroOne is a rolling release: ro.zeroone.display.version is "<version>-YYYYMMDD", the version
+  // being the Android version (17) with no minor numbers.
   std::string ver = android::base::GetProperty("ro.zeroone.display.version", "");
   std::string variant = android::base::GetProperty("ro.zeroone.build.variant", "");
   std::string title = "ZeroOne";
