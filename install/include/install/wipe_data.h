@@ -30,6 +30,13 @@ bool WipeCache(RecoveryUI* ui, const std::function<bool()>& confirm,
 // Returns true on success.
 bool WipeData(Device* device, bool keep_memtag_mode = false, std::string_view new_fstype = "");
 
+// Whether recovery last formatted /data without encryption (DFE marker in /metadata).
+bool IsDataEncryptionDisabled();
+
+// Formats /data (and /metadata) and stores whether /data is encrypted from now on.
+// Returns true on success.
+bool WipeDataSetEncryption(Device* device, bool disable_encryption);
+
 // Returns true on success.
 bool WipeSystem(RecoveryUI* ui, const std::function<bool()>& confirm,
                 std::string_view new_fstype = "");

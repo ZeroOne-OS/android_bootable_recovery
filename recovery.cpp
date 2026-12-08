@@ -648,6 +648,37 @@ change_menu:
         }
         break;
 
+      case Device::WIPE_DATA_ENCRYPTION: {
+        save_current_log = true;
+        if (!ui->IsTextVisible()) break;
+        const bool disabled = IsDataEncryptionDisabled();
+        std::vector<std::string> headers;
+        if (disabled) {
+          headers = { "Encryption is DISABLED (DFE).",
+                      "Format data and turn encryption back on?",
+                      "This erases all data, including internal storage.",
+                      "THIS CANNOT BE UNDONE!" };
+        } else {
+          headers = { "Encryption is ENABLED.",
+                      "Format data and disable encryption (DFE)?",
+                      "Data will be stored unencrypted: anyone holding",
+                      "the phone can read it without your PIN.",
+                      "This erases all data, including internal storage.",
+                      "THIS CANNOT BE UNDONE!" };
+        }
+        std::vector<std::string> items{
+          " Cancel",
+          disabled ? " Format data & enable encryption" : " Format data & disable encryption",
+        };
+        size_t chosen = ui->ShowMenu(
+            headers, items, 0, true,
+            std::bind(&Device::HandleMenuKey, device, std::placeholders::_1, std::placeholders::_2));
+        if (chosen == 1) {
+          WipeDataSetEncryption(device, !disabled);
+        }
+        break;
+      }
+
       case Device::WIPE_CACHE: {
         save_current_log = true;
         std::function<bool()> confirm_func = [&device]() {

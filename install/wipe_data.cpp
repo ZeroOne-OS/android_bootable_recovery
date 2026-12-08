@@ -16,19 +16,28 @@
 
 #include "install/wipe_data.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <functional>
+#include <memory>
+#include <optional>
 #include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
+#include <android-base/unique_fd.h>
 #include <fs_mgr/roots.h>
 #include <libdm/dm.h>
+#include <selinux/android.h>
+#include <selinux/label.h>
+#include <selinux/selinux.h>
 
 #include "bootloader_message/bootloader_message.h"
 #include "install/snapshot_utils.h"
@@ -39,6 +48,82 @@
 constexpr const char* CACHE_ROOT = "/cache";
 constexpr const char* DATA_ROOT = "/data";
 constexpr const char* METADATA_ROOT = "/metadata";
+
+// DFE marker. When present, the ROM mounts /data with the unencrypted fstab
+// variant (see device init: zeroone_dfe_check). It is only written right after
+// /data has been formatted, so the marker and the state of /data always agree.
+constexpr const char* DFE_DIR = "/metadata/zeroone";
+constexpr const char* DFE_MARKER = "/metadata/zeroone/dfe";
+
+static bool HasMetadata() {
+  return volume_for_mount_point(METADATA_ROOT) != nullptr;
+}
+
+bool IsDataEncryptionDisabled() {
+  if (!HasMetadata() || ensure_path_mounted(METADATA_ROOT) != 0) {
+    return false;
+  }
+  return access(DFE_MARKER, F_OK) == 0;
+}
+
+// Creates |path| with the label file_contexts gives it, so it is right even on
+// a freshly formatted /metadata whose root is still unlabeled.
+static void SetCreateContext(selabel_handle* sehandle, const char* path, mode_t mode) {
+  char* context = nullptr;
+  if (sehandle != nullptr && selabel_lookup(sehandle, &context, path, mode) == 0) {
+    setfscreatecon(context);
+    freecon(context);
+  }
+}
+
+static bool SetDfeMarker(bool disable_encryption) {
+  if (!HasMetadata()) {
+    LOG(ERROR) << "No /metadata partition; cannot store the encryption choice";
+    return false;
+  }
+  if (ensure_path_mounted(METADATA_ROOT) != 0) {
+    LOG(ERROR) << "Failed to mount " << METADATA_ROOT;
+    return false;
+  }
+
+  if (!disable_encryption) {
+    if (unlink(DFE_MARKER) != 0 && errno != ENOENT) {
+      PLOG(ERROR) << "Failed to remove " << DFE_MARKER;
+      return false;
+    }
+    sync();
+    return true;
+  }
+
+  std::unique_ptr<selabel_handle, decltype(&selabel_close)> sehandle(
+      selinux_android_file_context_handle(), &selabel_close);
+
+  SetCreateContext(sehandle.get(), DFE_DIR, S_IFDIR);
+  int ret = mkdir(DFE_DIR, 0700);
+  int saved_errno = errno;
+  setfscreatecon(nullptr);
+  if (ret != 0 && saved_errno != EEXIST) {
+    errno = saved_errno;
+    PLOG(ERROR) << "Failed to create " << DFE_DIR;
+    return false;
+  }
+
+  SetCreateContext(sehandle.get(), DFE_MARKER, S_IFREG);
+  android::base::unique_fd fd(open(DFE_MARKER, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
+  saved_errno = errno;
+  setfscreatecon(nullptr);
+  if (fd == -1) {
+    errno = saved_errno;
+    PLOG(ERROR) << "Failed to create " << DFE_MARKER;
+    return false;
+  }
+  if (!android::base::WriteStringToFd("1\n", fd) || fsync(fd) != 0) {
+    PLOG(ERROR) << "Failed to write " << DFE_MARKER;
+    return false;
+  }
+  sync();
+  return true;
+}
 
 static bool EraseVolume(const char* volume, RecoveryUI* ui, std::string_view new_fstype) {
   LOG(INFO) << "Erasing volume " << volume << " with new filesystem type " << new_fstype;
@@ -130,8 +215,13 @@ bool WipeCache(RecoveryUI* ui, const std::function<bool()>& confirm_func,
   return success;
 }
 
-bool WipeData(Device* device, bool keep_memtag_mode, std::string_view data_fstype) {
+// |disable_encryption|: the encryption mode /data gets after the wipe. Without
+// a value the current mode is kept, so a plain factory reset does not silently
+// re-enable encryption on a DFE device.
+static bool WipeDataImpl(Device* device, bool keep_memtag_mode, std::string_view data_fstype,
+                         std::optional<bool> disable_encryption) {
   RecoveryUI* ui = device->GetUI();
+  const bool dfe = disable_encryption.value_or(IsDataEncryptionDisabled());
   ui->Print("\n-- Wiping data %.*s...\n", static_cast<int>(data_fstype.size()), data_fstype.data());
   ui->SetBackground(RecoveryUI::ERASING);
   ui->SetProgressType(RecoveryUI::INDETERMINATE);
@@ -162,11 +252,30 @@ bool WipeData(Device* device, bool keep_memtag_mode, std::string_view data_fstyp
       success = false;
     }
   }
+  if (success && dfe) {
+    // WipeData formatted /metadata, so only the disabled state needs writing.
+    if (SetDfeMarker(true)) {
+      ui->Print("Encryption disabled: /data will be formatted unencrypted on next boot.\n");
+    } else {
+      ui->Print("Failed to store the encryption choice; /data stays encrypted.\n");
+      success = false;
+    }
+  } else if (success && HasMetadata()) {
+    success &= SetDfeMarker(false);
+  }
   if (success) {
     success &= device->PostWipeData();
   }
   ui->Print("Data wipe %s.\n", success ? "complete" : "failed");
   return success;
+}
+
+bool WipeData(Device* device, bool keep_memtag_mode, std::string_view data_fstype) {
+  return WipeDataImpl(device, keep_memtag_mode, data_fstype, std::nullopt);
+}
+
+bool WipeDataSetEncryption(Device* device, bool disable_encryption) {
+  return WipeDataImpl(device, false, "", disable_encryption);
 }
 
 bool WipeSystem(RecoveryUI* ui, const std::function<bool()>& confirm_func,

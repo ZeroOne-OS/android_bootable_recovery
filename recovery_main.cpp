@@ -482,6 +482,11 @@ int main(int argc, char** argv) {
     device->RemoveMenuItemForAction(Device::WIPE_CACHE);
   }
 
+  // The DFE choice is stored in /metadata; without it there is nowhere to keep it.
+  if (volume_for_mount_point("/metadata") == nullptr) {
+    device->RemoveMenuItemForAction(Device::WIPE_DATA_ENCRYPTION);
+  }
+
   if (android::base::GetBoolProperty("ro.build.ab_update", false)) {
     // There's not much point in formatting the active slot's system partition
     // because ROMs are flashed to the inactive slot. Removing the menu option
