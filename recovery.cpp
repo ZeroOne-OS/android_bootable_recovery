@@ -597,10 +597,22 @@ change_menu:
 
     // Device-specific code may take some action here. It may return one of the core actions
     // handled in the switch statement below.
-    Device::BuiltinAction chosen_action =
-        (chosen_item == static_cast<size_t>(RecoveryUI::KeyError::TIMED_OUT))
-            ? Device::REBOOT
-            : device->InvokeMenuItem(chosen_item);
+    Device::BuiltinAction chosen_action;
+    if (chosen_item == static_cast<size_t>(RecoveryUI::KeyError::TIMED_OUT)) {
+      chosen_action = Device::REBOOT;
+    } else if (chosen_item == static_cast<size_t>(Device::kQuickFastbootd)) {
+      chosen_action = Device::ENTER_FASTBOOT;
+    } else if (chosen_item == static_cast<size_t>(Device::kQuickBootloader)) {
+      chosen_action = Device::REBOOT_BOOTLOADER;
+    } else if (chosen_item == static_cast<size_t>(Device::kQuickPowerOff)) {
+      chosen_action = Device::SHUTDOWN;
+    } else if (chosen_item == static_cast<size_t>(Device::kQuickViewLogs)) {
+      chosen_action = Device::VIEW_RECOVERY_LOGS;
+    } else if (chosen_item == static_cast<size_t>(Device::kQuickSwapSlot)) {
+      chosen_action = Device::SWAP_SLOT;
+    } else {
+      chosen_action = device->InvokeMenuItem(chosen_item);
+    }
 
     switch (chosen_action) {
       case Device::MENU_BASE:

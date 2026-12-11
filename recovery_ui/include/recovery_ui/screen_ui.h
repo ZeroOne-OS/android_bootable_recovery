@@ -68,6 +68,15 @@ class DrawInterface {
     (void)round_bottom;
   }
 
+  // Draws a styled ZeroOne 2.0 card row with icon badge, hairline border, and connected radii.
+  // Returns true if handled; false falls back to DrawHighlightBar + DrawTextLine.
+  virtual bool DrawStyledMenuItem(int /* x */, int /* y */, int /* width */, int /* height */,
+                                  const std::string& /* label */, bool /* selected */,
+                                  bool /* long_press */, bool /* is_first */,
+                                  bool /* is_last */) const {
+    return false;
+  }
+
   // Draws a horizontal rule at Y. Returns the offset it should be moving along Y-axis.
   virtual int DrawHorizontalRule(int y) const = 0;
 
@@ -122,6 +131,16 @@ class Menu {
   virtual size_t ItemsCount() const = 0;
   virtual bool IsMain() const = 0;
   virtual void SetMenuHeight(int height) = 0;
+  virtual bool IsTextMenu() const {
+    return false;
+  }
+  virtual std::string ItemText(size_t /* index */) const {
+    return "";
+  }
+  virtual const std::vector<std::string>& Headers() const {
+    static const std::vector<std::string> kEmpty;
+    return kEmpty;
+  }
 
  protected:
   Menu(size_t initial_selection, const DrawInterface& draw_func);
@@ -150,6 +169,15 @@ class TextMenu : public Menu {
   bool IsMain() const override {
     // Main menus have no headers
     return text_headers_.size() == 0;
+  }
+  bool IsTextMenu() const override {
+    return true;
+  }
+  std::string ItemText(size_t index) const override {
+    return TextItem(index);
+  }
+  const std::vector<std::string>& Headers() const override {
+    return text_headers_;
   }
 
   bool wrappable() const {
@@ -263,6 +291,12 @@ class MenuDrawFunctions : public DrawInterface {
   void DrawHighlightBar(int x, int y, int width, int height, bool round_top,
                         bool round_bottom) const override {
     wrappee_.DrawHighlightBar(x, y, width, height, round_top, round_bottom);
+  }
+  bool DrawStyledMenuItem(int x, int y, int width, int height, const std::string& label,
+                          bool selected, bool long_press, bool is_first,
+                          bool is_last) const override {
+    return wrappee_.DrawStyledMenuItem(x, y, width, height, label, selected, long_press, is_first,
+                                       is_last);
   }
   void DrawScrollBar(int y, int height) const override {
     wrappee_.DrawScrollBar(y, height);
@@ -453,11 +487,101 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   virtual void DrawRoundedRect(int x, int y, int width, int height, bool round_top,
                                bool round_bottom) const;
 
+  // ZeroOne Recovery 2.0 UI primitives and theming helpers.
+  struct UiRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool empty() const {
+      return w <= 0 || h <= 0;
+    }
+    bool contains(int px, int py) const {
+      return !empty() && px >= x && px < x + w && py >= y && py < y + h;
+    }
+  };
+
+  struct RgbaColor {
+    unsigned char r;
+    unsigned char g;
+    unsigned char b;
+    unsigned char a;
+  };
+
+  struct ThemePalette {
+    RgbaColor bg;
+    RgbaColor surface;
+    RgbaColor surface2;
+    RgbaColor border;
+    RgbaColor border_strong;
+    RgbaColor fg;
+    RgbaColor muted;
+    RgbaColor dim;
+    RgbaColor accent;
+    RgbaColor accent_fg;
+    RgbaColor accent_soft;
+    RgbaColor accent_border;
+    RgbaColor accent2;
+    RgbaColor accent2_soft;
+    RgbaColor ok;
+    RgbaColor ok_soft;
+    RgbaColor warn;
+    RgbaColor warn_soft;
+    RgbaColor danger;
+    RgbaColor danger_solid;
+    RgbaColor danger_soft;
+    RgbaColor danger_border;
+    RgbaColor term_bg;
+    RgbaColor term_fg;
+    RgbaColor term_border;
+  };
+
+  enum class IconGlyph {
+    REBOOT,
+    DOWNLOAD,
+    WIPE,
+    SLIDERS,
+    FASTBOOT,
+    BOOTLOADER,
+    POWER,
+    TERMINAL,
+    MOUNT,
+    SWAP,
+    USB,
+    BACK,
+    CHEVRON_RIGHT,
+    SUN,
+    MOON,
+    WARN,
+    CANCEL,
+    CHECK,
+  };
+
+  const ThemePalette& ActiveTheme() const;
+  void SetRgba(const RgbaColor& c) const;
+  void LoadThemePreference();
+  void SaveThemePreference() const;
+  void DrawRoundedRectCorners(int x, int y, int width, int height, int top_radius,
+                              int bottom_radius) const;
+  void DrawRoundedBorder(int x, int y, int width, int height, int top_radius, int bottom_radius,
+                         int thickness) const;
+  void DrawCircle(int cx, int cy, int radius) const;
+  void DrawVectorIcon(int cx, int cy, int size, IconGlyph glyph) const;
+  IconGlyph InferIconForLabel(const std::string& label, bool* is_danger = nullptr) const;
+  bool IsBentoHomeLocked() const;
+  int DrawTopBarLocked(int y);
+  int DrawBrandHeaderLocked(int y);
+  int DrawBentoHomeLocked(int y);
+  void DrawLogConsoleLocked(int top_y, bool tappable_logs);
+
   // Implementation of the draw functions in DrawInterface.
   void SetColor(UIElement e) const override;
   void DrawHighlightBar(int x, int y, int width, int height) const override;
   void DrawHighlightBar(int x, int y, int width, int height, bool round_top,
                         bool round_bottom) const override;
+  bool DrawStyledMenuItem(int x, int y, int width, int height, const std::string& label,
+                          bool selected, bool long_press, bool is_first,
+                          bool is_last) const override;
   void DrawScrollBar(int y, int height) const override;
   int DrawHorizontalRule(int y) const override;
   void DrawSurface(const GRSurface* surface, int sx, int sy, int w, int h, int dx,
@@ -565,6 +689,17 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   bool is_graphics_available;
 
   bool is_battery_less;
+
+  // ZeroOne Recovery 2.0 state & interactive hitboxes (protected by updateMutex).
+  bool light_theme_{ false };
+  int top_bar_y_{ 0 };
+  int top_bar_h_{ 0 };
+  UiRect theme_btn_rect_;
+  UiRect back_btn_rect_;
+  UiRect slot_pill_rect_;
+  UiRect logs_btn_rect_;
+  UiRect bento_rects_[4];
+  UiRect quick_rects_[3];
 
  private:
   void SetLocale(const std::string&);

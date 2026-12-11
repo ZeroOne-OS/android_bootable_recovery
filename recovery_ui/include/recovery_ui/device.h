@@ -43,6 +43,11 @@ class Device {
   static constexpr const int kRefresh = -10;
   static constexpr const int kHighlightFirst = -11;
   static constexpr const int kHighlightLast = -12;
+  static constexpr const int kQuickFastbootd = -13;
+  static constexpr const int kQuickBootloader = -14;
+  static constexpr const int kQuickPowerOff = -15;
+  static constexpr const int kQuickViewLogs = -16;
+  static constexpr const int kQuickSwapSlot = -17;
 
   // ENTER vs REBOOT: The latter will trigger a reboot that goes through bootloader, which allows
   // using a new bootloader / recovery image if applicable. For example, REBOOT_RESCUE goes from
