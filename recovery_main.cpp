@@ -485,6 +485,7 @@ int main(int argc, char** argv) {
   // The DFE choice is stored in /metadata; without it there is nowhere to keep it.
   if (volume_for_mount_point("/metadata") == nullptr) {
     device->RemoveMenuItemForAction(Device::WIPE_DATA_ENCRYPTION);
+    device->RemoveMenuItemForAction(Device::MIGRATE_LEGACY_DFE);
   }
 
   if (android::base::GetBoolProperty("ro.build.ab_update", false)) {

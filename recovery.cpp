@@ -691,6 +691,34 @@ change_menu:
         break;
       }
 
+      case Device::MIGRATE_LEGACY_DFE: {
+        save_current_log = true;
+        if (!ui->IsTextVisible()) break;
+        if (IsDataEncryptionDisabled()) {
+          ui->Print("\n-- Migrate legacy DFE (keep data) --\n");
+          ui->Print("ZeroOne DFE marker is already active (/metadata/zeroone/dfe).\n");
+          ui->Print("No action needed; future ZeroOne OTAs preserve DFE.\n");
+          break;
+        }
+        std::vector<std::string> headers{
+          "Migrate legacy DFE (keep data)",
+          "For devices already decrypted using an external DFE zip.",
+          "Verifies /data is unencrypted and enables the ZeroOne",
+          "DFE marker in /metadata without wiping your data.",
+        };
+        std::vector<std::string> items{
+          " Cancel",
+          " Verify & enable ZeroOne DFE marker",
+        };
+        size_t chosen = ui->ShowMenu(
+            headers, items, 0, true,
+            std::bind(&Device::HandleMenuKey, device, std::placeholders::_1, std::placeholders::_2));
+        if (chosen == 1) {
+          MigrateLegacyDfe(device);
+        }
+        break;
+      }
+
       case Device::WIPE_CACHE: {
         save_current_log = true;
         std::function<bool()> confirm_func = [&device]() {

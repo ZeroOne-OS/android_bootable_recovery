@@ -1243,6 +1243,13 @@ void ScreenRecoveryUI::DrawVectorIcon(int cx, int cy, int size, IconGlyph glyph)
 ScreenRecoveryUI::IconGlyph ScreenRecoveryUI::InferIconForLabel(const std::string& label,
                                                                 bool* is_danger) const {
   if (is_danger) *is_danger = false;
+  if (ContainsCaseInsensitive(label, "migrate") || ContainsCaseInsensitive(label, "keep data")) {
+    return IconGlyph::SWAP;
+  }
+  if (ContainsCaseInsensitive(label, "verify & enable") ||
+      ContainsCaseInsensitive(label, "dfe marker")) {
+    return IconGlyph::CHECK;
+  }
   if (ContainsCaseInsensitive(label, "format") || ContainsCaseInsensitive(label, "wipe") ||
       ContainsCaseInsensitive(label, "factory") || ContainsCaseInsensitive(label, "encryption") ||
       ContainsCaseInsensitive(label, "dfe")) {

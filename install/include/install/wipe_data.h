@@ -37,6 +37,10 @@ bool IsDataEncryptionDisabled();
 // Returns true on success.
 bool WipeDataSetEncryption(Device* device, bool disable_encryption);
 
+// Verifies /data is already unencrypted (legacy external DFE zip) and writes the
+// ZeroOne DFE marker to /metadata without wiping /data. Returns true on success.
+bool MigrateLegacyDfe(Device* device);
+
 // Returns true on success.
 bool WipeSystem(RecoveryUI* ui, const std::function<bool()>& confirm,
                 std::string_view new_fstype = "");

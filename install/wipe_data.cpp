@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -27,12 +28,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
 #include <android-base/unique_fd.h>
+#include <fstab/fstab.h>
 #include <fs_mgr/roots.h>
 #include <libdm/dm.h>
 #include <selinux/android.h>
@@ -108,6 +111,8 @@ static bool SetDfeMarker(bool disable_encryption) {
     return false;
   }
 
+  // Recreate marker fresh so it always carries the exact file_contexts SELinux label.
+  (void)unlink(DFE_MARKER);
   SetCreateContext(sehandle.get(), DFE_MARKER, S_IFREG);
   android::base::unique_fd fd(open(DFE_MARKER, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
   saved_errno = errno;
@@ -276,6 +281,133 @@ bool WipeData(Device* device, bool keep_memtag_mode, std::string_view data_fstyp
 
 bool WipeDataSetEncryption(Device* device, bool disable_encryption) {
   return WipeDataImpl(device, false, "", disable_encryption);
+}
+
+static bool IsMountPointMounted(const char* mount_point) {
+  android::fs_mgr::Fstab mounted;
+  if (!android::fs_mgr::ReadFstabFromFile("/proc/mounts", &mounted)) {
+    return false;
+  }
+  for (const auto& entry : mounted) {
+    if (entry.mount_point == mount_point) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Checks whether the raw userdata block device starts with a plaintext F2FS or
+// EXT4 superblock. Metadata-encrypted /data (dm-default-key) reads as ciphertext
+// and fails this check immediately without attempting a mount.
+static bool HasPlaintextDataSuperblock(const std::string& blk_device, std::string* fs_detected,
+                                       std::string* err) {
+  std::string real_path;
+  if (!android::base::Realpath(blk_device, &real_path)) {
+    real_path = blk_device;
+  }
+  android::base::unique_fd fd(open(real_path.c_str(), O_RDONLY | O_CLOEXEC));
+  if (fd == -1) {
+    *err = android::base::StringPrintf("cannot open %s (%s)", real_path.c_str(), strerror(errno));
+    return false;
+  }
+
+  unsigned char buf[8192] = {};
+  ssize_t n = pread(fd.get(), buf, sizeof(buf), 0);
+  if (n < 5124) {
+    *err = "short read from userdata superblock";
+    return false;
+  }
+
+  auto read_le32 = [&](size_t off) -> uint32_t {
+    return static_cast<uint32_t>(buf[off]) | (static_cast<uint32_t>(buf[off + 1]) << 8) |
+           (static_cast<uint32_t>(buf[off + 2]) << 16) |
+           (static_cast<uint32_t>(buf[off + 3]) << 24);
+  };
+  auto read_le16 = [&](size_t off) -> uint16_t {
+    return static_cast<uint16_t>(buf[off]) | (static_cast<uint16_t>(buf[off + 1]) << 8);
+  };
+
+  constexpr uint32_t kF2fsSuperMagic = 0xF2F52010u;
+  constexpr uint16_t kExt4SuperMagic = 0xEF53u;
+
+  if (read_le32(1024) == kF2fsSuperMagic || read_le32(5120) == kF2fsSuperMagic) {
+    *fs_detected = "f2fs";
+    return true;
+  }
+  if (read_le16(1024 + 56) == kExt4SuperMagic) {
+    *fs_detected = "ext4";
+    return true;
+  }
+
+  *err = "no plaintext f2fs/ext4 superblock found (userdata is metadata-encrypted)";
+  return false;
+}
+
+bool MigrateLegacyDfe(Device* device) {
+  RecoveryUI* ui = device->GetUI();
+  ui->Print("\n-- Migrating legacy DFE (keep data)...\n");
+
+  if (!HasMetadata() || ensure_path_mounted(METADATA_ROOT) != 0) {
+    ui->Print("Error: /metadata partition is unavailable.\n");
+    return false;
+  }
+
+  // Layer 1: Reject if metadata encryption keys exist in /metadata/vold.
+  if (access("/metadata/vold/metadata_encryption/key/encrypted_key", F_OK) == 0 ||
+      access("/metadata/vold/metadata_encryption/key/keymaster_key_blob", F_OK) == 0 ||
+      access("/metadata/vold/metadata_encryption/key/version", F_OK) == 0) {
+    ui->Print("Refused: active metadata encryption keys found in /metadata.\n");
+    ui->Print("Your /data is encrypted. No changes were made.\n");
+    ui->Print("Use 'Format data & change encryption' instead.\n");
+    return false;
+  }
+
+  // Layer 2: Verify userdata has a plaintext F2FS/EXT4 superblock.
+  Volume* data_vol = volume_for_mount_point(DATA_ROOT);
+  if (data_vol == nullptr) {
+    ui->Print("Error: /data volume not found in recovery fstab.\n");
+    return false;
+  }
+
+  std::string fs_detected;
+  std::string probe_err;
+  if (!HasPlaintextDataSuperblock(data_vol->blk_device, &fs_detected, &probe_err)) {
+    ui->Print("Refused: %s.\n", probe_err.c_str());
+    ui->Print("Your /data appears encrypted. No changes were made.\n");
+    ui->Print("Use 'Format data & change encryption' instead.\n");
+    return false;
+  }
+  ui->Print("Detected plaintext %s filesystem on /data.\n", fs_detected.c_str());
+
+  // Layer 3: Mount /data and ensure FBE (/data/unencrypted) is not active.
+  const bool was_mounted = IsMountPointMounted(DATA_ROOT);
+  if (!was_mounted && ensure_path_mounted(DATA_ROOT) != 0) {
+    ui->Print("Refused: could not mount /data as plaintext.\n");
+    ui->Print("No changes were made.\n");
+    return false;
+  }
+
+  const bool has_fbe = (access("/data/unencrypted/key", F_OK) == 0 ||
+                        access("/data/unencrypted/mode", F_OK) == 0);
+  if (!was_mounted) {
+    ensure_path_unmounted(DATA_ROOT);
+  }
+
+  if (has_fbe) {
+    ui->Print("Refused: File-Based Encryption (/data/unencrypted) is active.\n");
+    ui->Print("Your /data is encrypted. No changes were made.\n");
+    ui->Print("Use 'Format data & change encryption' instead.\n");
+    return false;
+  }
+
+  if (!SetDfeMarker(true)) {
+    ui->Print("Error: failed to write /metadata/zeroone/dfe.\n");
+    return false;
+  }
+
+  ui->Print("Migration complete: ZeroOne DFE marker enabled.\n");
+  ui->Print("Your data was kept. Future ZeroOne OTAs will preserve DFE.\n");
+  return true;
 }
 
 bool WipeSystem(RecoveryUI* ui, const std::function<bool()>& confirm_func,
