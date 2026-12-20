@@ -98,8 +98,7 @@ static constexpr const char* kRedownloadHint =
     "Download the package again (compare its size or checksum with the release) and flash the "
     "new copy.";
 static constexpr const char* kRetryHint =
-    "Advanced > Reboot to recovery, then flash again. If it fails again, download the package "
-    "again.";
+    "Reboot recovery, then flash again. If it fails again, download the package again.";
 
 void ReportInstallFailure(RecoveryUI* ui, const std::string& reason, const std::string& hint) {
   ui->Print("\nInstall failed: %s\n", reason.c_str());
@@ -601,8 +600,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
     }
     SetFailure("A build was already installed to the other slot in this session, so this zip "
                "would go to the wrong slot.",
-               "Advanced > Reboot to recovery first (recovery then runs from the new slot), "
-               "then flash this zip.");
+               "Reboot recovery, then flash this zip.");
     return INSTALL_ERROR;
   }
 
@@ -630,8 +628,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
                << "Please reboot recovery before installing an OTA update.";
     SetFailure("Partitions are still mapped from an earlier step in this session (flashing a "
                "non-A/B zip or Mount system maps them), so an A/B package can't be installed.",
-               "Advanced > Reboot to recovery, then flash the A/B package first, before other "
-               "zips.");
+               "Reboot recovery, then flash the A/B package first, before other zips.");
     return INSTALL_ERROR;
   }
 
@@ -695,7 +692,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   if (pid == -1) {
     PLOG(ERROR) << "Failed to fork update binary";
     log_buffer->push_back(android::base::StringPrintf("error: %d", kForkUpdateBinaryFailure));
-    SetFailure("The installer could not be started.", "Reboot to recovery and flash again.");
+    SetFailure("The installer could not be started.", "Reboot recovery, then flash again.");
     return INSTALL_ERROR;
   }
 
@@ -916,7 +913,7 @@ InstallResult InstallPackage(Package* package, const std::string_view package_id
   } else if (setup_install_mounts() != 0) {
     LOG(ERROR) << "failed to set up expected mounts for install; aborting";
     SetFailure("The partitions needed for the install could not be mounted.",
-               "Reboot to recovery and flash again.");
+               "Reboot recovery, then flash again.");
     result = INSTALL_ERROR;
   } else {
     bool updater_wipe_cache = false;

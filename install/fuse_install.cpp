@@ -214,7 +214,7 @@ InstallResult ApplyFromStorage(Device* device, VolumeInfo& vi) {
   if (!VolumeManager::Instance()->volumeMount(vi.mId)) {
     ReportInstallFailure(ui, "The storage '" + vi.mLabel + "' could not be mounted.",
                          "For an SD card or USB drive use FAT32 or exFAT. For internal storage, "
-                         "unlock it if recovery asks, or reboot to recovery.");
+                         "unlock it if recovery asks, or reboot recovery.");
     return INSTALL_NONE;
   }
 
