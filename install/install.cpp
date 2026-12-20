@@ -97,9 +97,9 @@ static void SetFailure(const std::string& reason, const std::string& hint) {
 static constexpr const char* kRedownloadHint =
     "Download the package again (compare its size or checksum with the release) and flash the "
     "new copy.";
-static constexpr const char* kSlotHint =
-    "Reboot to recovery and flash again. If it keeps failing, an unfinished earlier update may "
-    "hold the other slot: Advanced > Switch slot, Reboot to recovery, then flash again.";
+static constexpr const char* kRetryHint =
+    "Advanced > Reboot to recovery, then flash again. If it fails again, download the package "
+    "again.";
 
 void ReportInstallFailure(RecoveryUI* ui, const std::string& reason, const std::string& hint) {
   ui->Print("\nInstall failed: %s\n", reason.c_str());
@@ -161,14 +161,16 @@ std::string DescribeUpdateEngineError(int code, std::string* hint) {
     case 20:  // kDownloadStateInitializationError
     case 47:  // kFilesystemVerifierError
     case 56:  // kVerityCalculationError
-      *hint = kSlotHint;
+      *hint = kRetryHint;
       return "Writing or checking the partitions of the other slot failed.";
     case 60:  // kNotEnoughSpace
-      *hint = kSlotHint;
-      return "There is not enough free space in the super partition for the new build.";
+      // In recovery update_engine already falls back from snapshots to writing the partitions
+      // directly, replacing the current slot's if needed; this means even that does not fit.
+      *hint = "Use a build made for this device.";
+      return "The new build does not fit in the super partition.";
     case 5:   // kPostinstallRunnerError
     case 63:  // kPostInstallMountError
-      *hint = kSlotHint;
+      *hint = kRetryHint;
       return "The new build's post-install step failed.";
     case 52:  // kUpdatedButNotActive
       *hint = "Use Advanced > Switch slot, then reboot.";
@@ -181,7 +183,7 @@ std::string DescribeUpdateEngineError(int code, std::string* hint) {
       *hint = "Boot the system, run 'adb enable-verity', reboot, then flash again.";
       return "Overlayfs from 'adb remount' is still active.";
     case 65:  // kUpdateProcessing
-      *hint = kSlotHint;
+      *hint = kRetryHint;
       return "Another update is still being processed.";
     case 66:  // kUpdateAlreadyInstalled
       *hint = "Reboot to start it.";
@@ -190,7 +192,7 @@ std::string DescribeUpdateEngineError(int code, std::string* hint) {
       *hint = "Flash again.";
       return "The install was cancelled.";
     default:
-      *hint = kSlotHint;
+      *hint = kRetryHint;
       return android::base::StringPrintf("The installer reported an unexpected error (code %d).",
                                          code);
   }
@@ -626,8 +628,10 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   } else if (package_is_ab && device_supports_virtual_ab && logical_partitions_mapped()) {
     LOG(ERROR) << "Logical partitions are mapped. "
                << "Please reboot recovery before installing an OTA update.";
-    SetFailure("Partitions are still mapped from an earlier step in this session.",
-               "Advanced > Reboot to recovery, then flash again.");
+    SetFailure("Partitions are still mapped from an earlier step in this session (flashing a "
+               "non-A/B zip or Mount system maps them), so an A/B package can't be installed.",
+               "Advanced > Reboot to recovery, then flash the A/B package first, before other "
+               "zips.");
     return INSTALL_ERROR;
   }
 
@@ -824,7 +828,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
       } else if (package_is_ab) {
         SetFailure(android::base::StringPrintf("update_engine stopped with status %d.",
                                                WEXITSTATUS(status)),
-                   kSlotHint);
+                   kRetryHint);
       } else {
         SetFailure(android::base::StringPrintf("The zip's installer script stopped with an error "
                                                "(exit code %d).",
