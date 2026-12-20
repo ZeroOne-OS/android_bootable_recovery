@@ -177,6 +177,9 @@ InstallResult InstallWithFuseFromPath(std::string_view path, Device* device) {
         continue;
       } else {
         LOG(ERROR) << "Timed out waiting for the fuse-provided package.";
+        ReportInstallFailure(device->GetUI(), "The selected file could not be read.",
+                             "Copy the zip to internal storage again (or to another SD card) and "
+                             "pick it again.");
         result = INSTALL_ERROR;
         kill(child, SIGKILL);
         break;
@@ -209,6 +212,9 @@ InstallResult InstallWithFuseFromPath(std::string_view path, Device* device) {
 InstallResult ApplyFromStorage(Device* device, VolumeInfo& vi) {
   auto ui = device->GetUI();
   if (!VolumeManager::Instance()->volumeMount(vi.mId)) {
+    ReportInstallFailure(ui, "The storage '" + vi.mLabel + "' could not be mounted.",
+                         "For an SD card or USB drive use FAT32 or exFAT. For internal storage, "
+                         "unlock it if recovery asks, or reboot to recovery.");
     return INSTALL_NONE;
   }
 

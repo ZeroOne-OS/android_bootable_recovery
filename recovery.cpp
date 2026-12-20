@@ -614,6 +614,14 @@ change_menu:
       chosen_action = device->InvokeMenuItem(chosen_item);
     }
 
+    // The last install's result card stays on the home screen until the user does something
+    // else; menu navigation and the log viewer keep it.
+    if (chosen_action != Device::NO_ACTION && chosen_action != Device::MENU_BASE &&
+        chosen_action != Device::MENU_WIPE && chosen_action != Device::MENU_ADVANCED &&
+        chosen_action != Device::VIEW_RECOVERY_LOGS) {
+      ui->SetInstallStatus(RecoveryUI::InstallState::NONE, "");
+    }
+
     switch (chosen_action) {
       case Device::MENU_BASE:
       case Device::MENU_WIPE:
@@ -767,7 +775,9 @@ change_menu:
           return Device::REBOOT_RECOVERY;
         }
 
-        ui->Print("\nInstall completed with status %d.\n", status);
+        if (status == INSTALL_SUCCESS) {
+          ui->Print("\nInstall complete.\n");
+        }
         if (status == INSTALL_SUCCESS) {
           update_in_progress = false;
           if (!ui->IsTextVisible()) {

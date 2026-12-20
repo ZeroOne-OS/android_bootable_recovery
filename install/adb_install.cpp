@@ -107,7 +107,9 @@ static auto AdbInstallPackageHandler(Device* device, InstallResult* result) {
         continue;
       } else {
         should_continue = false;
-        ui->Print("\nTimed out waiting for fuse to be ready.\n\n");
+        ReportInstallFailure(ui, "No package arrived from adb within 15 seconds.",
+                             "On the PC run 'adb sideload <file>.zip' again; check the cable and "
+                             "that 'adb devices' lists the phone as sideload.");
         break;
       }
     }

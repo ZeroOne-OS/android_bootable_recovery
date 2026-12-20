@@ -590,8 +590,7 @@ void ScreenRecoveryUI::draw_foreground_locked() {
     DrawRoundedBorder(progress_x, progress_y, bar_w, bar_h, radius, radius, 1);
 
     if (progressBarType == DETERMINATE) {
-      float p = progressScopeStart + progress * progressScopeSize;
-      p = std::clamp(p, 0.0f, 1.0f);
+      float p = OverallProgressLocked();
       int pos = static_cast<int>(p * bar_w);
 
       if (pos > 0) {
@@ -632,6 +631,31 @@ static bool ContainsCaseInsensitive(const std::string& haystack, const char* nee
   std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return std::tolower(c); });
   std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return std::tolower(c); });
   return h.find(n) != std::string::npos;
+}
+
+// Breaks |s| into lines of at most |max_chars| characters, at spaces where possible.
+static std::vector<std::string> WrapText(const std::string& s, size_t max_chars) {
+  std::vector<std::string> lines;
+  if (max_chars == 0) return lines;
+  size_t start = 0;
+  while (start < s.size()) {
+    size_t remaining = s.size() - start;
+    if (remaining <= max_chars) {
+      lines.push_back(s.substr(start));
+      break;
+    }
+    size_t cut = s.rfind(' ', start + max_chars);
+    if (cut == std::string::npos || cut <= start) {
+      cut = start + max_chars;
+      lines.push_back(s.substr(start, cut - start));
+      start = cut;
+    } else {
+      lines.push_back(s.substr(start, cut - start));
+      start = cut + 1;
+    }
+  }
+  if (lines.empty()) lines.emplace_back();
+  return lines;
 }
 
 const ScreenRecoveryUI::ThemePalette& ScreenRecoveryUI::ActiveTheme() const {
@@ -1902,21 +1926,10 @@ void ScreenRecoveryUI::DrawLogConsoleLocked(int top_y, bool tappable_logs) {
   const int max_lines = (log_bot - log_top) / std::max(1, line_h);
   if (max_lines <= 0 || text_ == nullptr || text_rows_ == 0) return;
 
-  std::vector<std::string> recent;
-  recent.reserve(static_cast<size_t>(max_lines));
-  int row = static_cast<int>(text_row_);
-  for (size_t scanned = 0; scanned < text_rows_ && static_cast<int>(recent.size()) < max_lines;
-       ++scanned) {
-    const char* s = text_[row];
-    if (s != nullptr && s[0] != '\0') {
-      recent.emplace_back(s);
-    }
-    --row;
-    if (row < 0) row = static_cast<int>(text_rows_) - 1;
-  }
+  const auto lines = RecentLogLinesLocked(static_cast<size_t>(max_lines), true /* skip_empty */);
 
   const int avail_w = std::max(0, box_w - hdr_pad * 2);
-  if (recent.empty()) {
+  if (lines.empty()) {
     SetRgba({ 0x64, 0x74, 0x8b, 0xff });
     gr_text(gr_sys_font(), pad_x + hdr_pad, log_top,
             TruncateLabel("ZeroOne Recovery ready. Tap or use Vol+/- & Power.", avail_w,
@@ -1926,19 +1939,19 @@ void ScreenRecoveryUI::DrawLogConsoleLocked(int top_y, bool tappable_logs) {
     return;
   }
 
-  std::reverse(recent.begin(), recent.end());
+  // Newest rows at the bottom; drop the oldest rows that don't fit.
+  std::vector<std::pair<std::string, RgbaColor>> rows;
+  for (auto line = lines.rbegin(); line != lines.rend(); ++line) {
+    for (const auto& r : line->rows) rows.emplace_back(r, line->color);
+  }
+  if (static_cast<int>(rows.size()) > max_lines) {
+    rows.erase(rows.begin(), rows.end() - max_lines);
+  }
   int ly = log_top;
-  for (const auto& line : recent) {
-    if (ContainsCaseInsensitive(line, "error") || ContainsCaseInsensitive(line, "failed")) {
-      SetRgba({ 0xfb, 0x71, 0x85, 0xff });
-    } else if (ContainsCaseInsensitive(line, "complete") || ContainsCaseInsensitive(line, "done") ||
-               ContainsCaseInsensitive(line, "success")) {
-      SetRgba({ 0x34, 0xd3, 0x99, 0xff });
-    } else {
-      SetRgba(t.term_fg);
-    }
+  for (const auto& [text, color] : rows) {
+    SetRgba(color);
     gr_text(gr_sys_font(), pad_x + hdr_pad, ly,
-            TruncateLabel(line, avail_w, char_width_).c_str(), false);
+            TruncateLabel(text, avail_w, char_width_).c_str(), false);
     ly += line_h;
   }
 }
@@ -1973,6 +1986,7 @@ void ScreenRecoveryUI::draw_menu_and_text_buffer_locked(
 
     if (IsBentoHomeLocked()) {
       y = DrawBentoHomeLocked(y);
+      y = DrawInstallCardLocked(y);
       DrawLogConsoleLocked(y, true /* tappable_logs */);
       return;
     }
@@ -2100,6 +2114,7 @@ void ScreenRecoveryUI::draw_menu_and_text_buffer_locked(
   }
 
   // Full-screen log / file viewer mode (menu_ == nullptr)
+  y = DrawInstallCardLocked(y);
   const int hdr_h = std::max(char_height_ + PixelsFromDp(16), PixelsFromDp(36));
   const int card_w = std::max(0, ScreenWidth() - pad_x * 2);
   SetRgba(t.term_bg);
@@ -2119,19 +2134,127 @@ void ScreenRecoveryUI::draw_menu_and_text_buffer_locked(
   gr_fill(pad_x + PixelsFromDp(12), y + hdr_h, pad_x + card_w - PixelsFromDp(12), y + hdr_h + 1);
   y += hdr_h + PixelsFromDp(6);
 
-  // Display from the bottom up inside the log container
-  SetRgba(t.term_fg);
+  // Display from the bottom up inside the log container. A wrapped line keeps one color.
   const int text_x = pad_x + PixelsFromDp(12);
-  const int max_log_w = std::max(0, card_w - PixelsFromDp(24));
-  int row = static_cast<int>(text_row_);
-  size_t count = 0;
-  for (int ty = ScreenHeight() - margin_height_ - PixelsFromDp(20) - char_height_;
-       ty >= y && count < text_rows_; ty -= char_height_, ++count) {
-    gr_text(gr_sys_font(), text_x, ty, TruncateLabel(text_[row], max_log_w, char_width_).c_str(),
-            false);
-    --row;
-    if (row < 0) row = static_cast<int>(text_rows_) - 1;
+  int ty = ScreenHeight() - margin_height_ - PixelsFromDp(20) - char_height_;
+  const size_t fit_rows = ty >= y ? static_cast<size_t>((ty - y) / char_height_ + 1) : 0;
+  for (const auto& line : RecentLogLinesLocked(fit_rows, false /* skip_empty */)) {
+    SetRgba(line.color);
+    for (auto it = line.rows.rbegin(); it != line.rows.rend() && ty >= y; ++it) {
+      gr_text(gr_sys_font(), text_x, ty, it->c_str(), false);
+      ty -= char_height_;
+    }
   }
+}
+
+float ScreenRecoveryUI::OverallProgressLocked() const {
+  return std::clamp(progressScopeStart + progress * progressScopeSize, 0.0f, 1.0f);
+}
+
+int ScreenRecoveryUI::DrawInstallCardLocked(int y) {
+  if (install_state_ == InstallState::NONE) return y;
+
+  const auto& t = ActiveTheme();
+  const int pad_x = std::max(margin_width_ + PixelsFromDp(16), MenuItemPadding());
+  const int card_w = std::max(0, ScreenWidth() - pad_x * 2);
+  const int inner = PixelsFromDp(14);
+  const int text_w = std::max(0, card_w - inner * 2);
+  const size_t cols = static_cast<size_t>(std::max(1, text_w / std::max(1, char_width_)));
+  const int line_h = char_height_ + PixelsFromDp(4);
+  const int bar_h = std::max(PixelsFromDp(8), 10);
+
+  RgbaColor tone = t.accent;
+  RgbaColor detail_color = t.muted;
+  const char* title = "INSTALLING";
+  if (install_state_ == InstallState::SUCCESS) {
+    tone = t.ok;
+    title = "INSTALL COMPLETE";
+  } else if (install_state_ == InstallState::FAILED) {
+    tone = t.danger;
+    detail_color = t.danger;
+    title = "INSTALL FAILED";
+  }
+
+  std::vector<std::string> detail;
+  if (!install_detail_.empty()) {
+    detail = WrapText(install_detail_, cols);
+    if (detail.size() > 4) {
+      detail.resize(4);
+      detail.back() = TruncateLabel(detail.back() + "....", text_w, char_width_);
+    }
+  }
+
+  const int card_h = inner + line_h + PixelsFromDp(6) + bar_h + PixelsFromDp(10) +
+                     static_cast<int>(detail.size()) * line_h + line_h + inner;
+  const int radius = PixelsFromDp(16);
+
+  SetRgba(t.surface);
+  DrawRoundedRectCorners(pad_x, y, card_w, card_h, radius, radius);
+  SetRgba(install_state_ == InstallState::FAILED ? t.danger_border : t.accent_border);
+  if (install_state_ == InstallState::SUCCESS) SetRgba(t.ok);
+  DrawRoundedBorder(pad_x, y, card_w, card_h, radius, radius, 1);
+
+  int cy = y + inner;
+  const int x = pad_x + inner;
+
+  // Title, and the percentage on the right when the progress is known.
+  SetRgba(tone);
+  gr_text(gr_sys_font(), x, cy, title, true);
+  const bool known = progressBarType == DETERMINATE || install_state_ == InstallState::SUCCESS;
+  const float p = install_state_ == InstallState::SUCCESS ? 1.0f : OverallProgressLocked();
+  if (known) {
+    std::string pct = android::base::StringPrintf("%d%%", static_cast<int>(p * 100.0f));
+    const int pct_w = static_cast<int>(pct.size()) * char_width_;
+    gr_text(gr_sys_font(), pad_x + card_w - inner - pct_w, cy, pct.c_str(), true);
+  }
+  cy += line_h + PixelsFromDp(6);
+
+  // Bar
+  SetRgba(t.surface2);
+  DrawRoundedRectCorners(x, cy, text_w, bar_h, bar_h / 2, bar_h / 2);
+  if (known) {
+    const int pos = static_cast<int>(p * text_w);
+    if (pos > 0) {
+      const int fill_w = std::min(std::max(bar_h, pos), text_w);
+      const int fill_x = rtl_locale_ ? (x + text_w - fill_w) : x;
+      SetRgba(tone);
+      DrawRoundedRectCorners(fill_x, cy, fill_w, bar_h, bar_h / 2, bar_h / 2);
+    }
+  }
+  cy += bar_h + PixelsFromDp(10);
+
+  // Running step, or why the install failed
+  SetRgba(detail_color);
+  for (const auto& line : detail) {
+    gr_text(gr_sys_font(), x, cy, line.c_str(), false);
+    cy += line_h;
+  }
+
+  // Elapsed time; the dots show the installer is alive while the progress is unknown.
+  const double end = install_end_time_ > 0 ? install_end_time_ : now();
+  const int elapsed = std::max(0, static_cast<int>(end - install_start_time_));
+  std::string footer = android::base::StringPrintf("Elapsed %02d:%02d", elapsed / 60, elapsed % 60);
+  if (install_state_ == InstallState::RUNNING && !known) {
+    footer += "  Working" + std::string(1 + elapsed % 3, '.');
+  }
+  SetRgba(t.dim);
+  gr_text(gr_sys_font(), x, cy, footer.c_str(), false);
+
+  return y + card_h + PixelsFromDp(10);
+}
+
+void ScreenRecoveryUI::SetInstallStatus(InstallState state, const std::string& detail) {
+  std::lock_guard<std::mutex> lg(updateMutex);
+  if (state == InstallState::RUNNING && install_state_ != InstallState::RUNNING) {
+    install_start_time_ = now();
+    install_end_time_ = 0;
+  } else if (state != InstallState::RUNNING && install_state_ == InstallState::RUNNING) {
+    install_end_time_ = now();
+  }
+  install_state_ = state;
+  install_detail_ = detail;
+  install_drawn_second_ = -1;
+  update_screen_locked();
 }
 
 // Draws the battery capacity pill in the top-right status bar.
@@ -2303,6 +2426,15 @@ void ScreenRecoveryUI::ProgressThreadLoop() {
         redraw = true;
       }
 
+      // refresh the install card's elapsed time once a second
+      if (show_text && install_state_ == InstallState::RUNNING) {
+        const int second = static_cast<int>(now() - install_start_time_);
+        if (second != install_drawn_second_) {
+          install_drawn_second_ = second;
+          redraw = true;
+        }
+      }
+
       // move the progress bar forward on timed intervals, if configured
       int duration = progressScopeDuration;
       if (progressBarType == DETERMINATE && duration > 0) {
@@ -2377,7 +2509,11 @@ bool ScreenRecoveryUI::InitTextParams() {
   gr_font_size(gr_sys_font(), &char_width_, &char_height_);
   gr_font_size(gr_menu_font(), &menu_char_width_, &menu_char_height_);
   text_rows_ = (ScreenHeight() - margin_height_ * 2) / char_height_;
-  text_cols_ = (ScreenWidth() - margin_width_ * 2) / char_width_;
+  // Log rows are as wide as the log views (console and full-screen log), so a long line wraps
+  // once, at a word boundary, instead of being cut off by the view.
+  const int pad_x = std::max(margin_width_ + PixelsFromDp(16), MenuItemPadding());
+  const int view_w = ScreenWidth() - pad_x * 2 - PixelsFromDp(24);
+  text_cols_ = std::max(20, view_w / std::max(1, char_width_));
   return true;
 }
 
@@ -2436,6 +2572,9 @@ bool ScreenRecoveryUI::Init(const std::string& locale) {
 
   text_ = Alloc2d(text_rows_, text_cols_ + 1);
   file_viewer_text_ = Alloc2d(text_rows_, text_cols_ + 1);
+  main_text_cont_.assign(text_rows_, false);
+  file_viewer_text_cont_.assign(text_rows_, false);
+  text_cont_ = &main_text_cont_;
 
   text_col_ = text_row_ = 0;
 
@@ -2564,9 +2703,8 @@ void ScreenRecoveryUI::SetProgress(float fraction) {
   if (fraction < 0.0) fraction = 0.0;
   if (fraction > 1.0) fraction = 1.0;
   if (progressBarType == DETERMINATE && fraction > progress) {
-    // Skip updates that aren't visibly different.
-    int width = gr_get_width(progress_bar_empty_.get());
-    float scale = width * progressScopeSize;
+    // Skip updates that don't change the shown percentage (0.1% steps).
+    float scale = 1000.0f * progressScopeSize;
     if ((int)(progress * scale) != (int)(fraction * scale)) {
       progress = fraction;
       update_progress_locked();
@@ -2591,16 +2729,83 @@ void ScreenRecoveryUI::PrintV(const char* fmt, bool copy_to_stdout, va_list ap) 
   std::lock_guard<std::mutex> lg(updateMutex);
   if (text_rows_ > 0 && text_cols_ > 0) {
     for (const char* ptr = str.c_str(); *ptr != '\0'; ++ptr) {
-      if (*ptr == '\n' || text_col_ >= text_cols_) {
+      if (*ptr == '\n') {
         text_[text_row_][text_col_] = '\0';
-        text_col_ = 0;
-        text_row_ = (text_row_ + 1) % text_rows_;
+        NewTextRowLocked(false);
+        continue;
       }
-      if (*ptr != '\n') text_[text_row_][text_col_++] = *ptr;
+      if (text_col_ >= text_cols_) {
+        // Wrap at the last space of the full row when there is one in its second half, and
+        // carry the partial word over to the new row.
+        char* row = text_[text_row_];
+        row[text_col_] = '\0';
+        std::string carry;
+        size_t space = text_col_;
+        while (space > text_cols_ / 2 && row[space - 1] != ' ') --space;
+        if (space > text_cols_ / 2) {
+          carry = row + space;
+          row[space - 1] = '\0';
+        }
+        NewTextRowLocked(true);
+        memcpy(text_[text_row_], carry.data(), carry.size());
+        text_col_ = carry.size();
+      }
+      text_[text_row_][text_col_++] = *ptr;
     }
     text_[text_row_][text_col_] = '\0';
     update_screen_locked();
   }
+}
+
+void ScreenRecoveryUI::NewTextRowLocked(bool continuation) {
+  text_col_ = 0;
+  text_row_ = (text_row_ + 1) % text_rows_;
+  text_[text_row_][0] = '\0';
+  if (text_cont_ != nullptr && text_row_ < text_cont_->size()) {
+    (*text_cont_)[text_row_] = continuation;
+  }
+}
+
+std::vector<ScreenRecoveryUI::LogLine> ScreenRecoveryUI::RecentLogLinesLocked(
+    size_t max_rows, bool skip_empty) const {
+  const auto& t = ActiveTheme();
+  std::vector<LogLine> lines;
+  if (text_ == nullptr || text_rows_ == 0) return lines;
+
+  size_t rows_taken = 0;
+  int row = static_cast<int>(text_row_);
+  std::vector<std::string> pending;  // rows of the line being collected, oldest first
+  for (size_t scanned = 0; scanned < text_rows_ && rows_taken < max_rows; ++scanned) {
+    pending.insert(pending.begin(), text_[row] != nullptr ? text_[row] : "");
+    const bool continuation = text_cont_ != nullptr && static_cast<size_t>(row) < text_cont_->size() &&
+                              (*text_cont_)[row];
+    if (!continuation || scanned + 1 == text_rows_) {
+      const std::string joined = android::base::Join(pending, "");
+      if (!(skip_empty && joined.empty())) {
+        LogLine line;
+        line.rows = std::move(pending);
+        if (android::base::StartsWith(joined, "What to do:")) {
+          line.color = t.warn;
+        } else if (android::base::StartsWith(joined, "E:") ||
+                   ContainsCaseInsensitive(joined, "error") ||
+                   ContainsCaseInsensitive(joined, "failed")) {
+          line.color = { 0xfb, 0x71, 0x85, 0xff };
+        } else if (ContainsCaseInsensitive(joined, "complete") ||
+                   ContainsCaseInsensitive(joined, "done") ||
+                   ContainsCaseInsensitive(joined, "success")) {
+          line.color = { 0x34, 0xd3, 0x99, 0xff };
+        } else {
+          line.color = t.term_fg;
+        }
+        rows_taken += line.rows.size();
+        lines.push_back(std::move(line));
+      }
+      pending.clear();
+    }
+    --row;
+    if (row < 0) row = static_cast<int>(text_rows_) - 1;
+  }
+  return lines;
 }
 
 void ScreenRecoveryUI::Print(const char* fmt, ...) {
@@ -2633,6 +2838,7 @@ void ScreenRecoveryUI::ClearText() {
   for (size_t i = 0; i < text_rows_; ++i) {
     memset(text_[i], 0, text_cols_ + 1);
   }
+  if (text_cont_ != nullptr) std::fill(text_cont_->begin(), text_cont_->end(), false);
 }
 
 void ScreenRecoveryUI::ShowFile(FILE* fp) {
@@ -2707,9 +2913,11 @@ void ScreenRecoveryUI::ShowFile(const std::string& filename) {
   char** old_text = text_;
   size_t old_text_col = text_col_;
   size_t old_text_row = text_row_;
+  std::vector<bool>* old_text_cont = text_cont_;
 
   // Swap in the alternate screen and clear it.
   text_ = file_viewer_text_;
+  text_cont_ = &file_viewer_text_cont_;
   ClearText();
 
   ShowFile(fp.get());
@@ -2717,6 +2925,7 @@ void ScreenRecoveryUI::ShowFile(const std::string& filename) {
   text_ = old_text;
   text_col_ = old_text_col;
   text_row_ = old_text_row;
+  text_cont_ = old_text_cont;
 }
 
 std::unique_ptr<Menu> ScreenRecoveryUI::CreateMenu(

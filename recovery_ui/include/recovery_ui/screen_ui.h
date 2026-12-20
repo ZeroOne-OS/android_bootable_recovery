@@ -352,6 +352,7 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   void SetProgressType(ProgressType type) override;
   void ShowProgress(float portion, float seconds) override;
   void SetProgress(float fraction) override;
+  void SetInstallStatus(InstallState state, const std::string& detail) override;
 
   void SetStage(int current, int max) override;
 
@@ -573,6 +574,19 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   int DrawBrandHeaderLocked(int y);
   int DrawBentoHomeLocked(int y);
   void DrawLogConsoleLocked(int top_y, bool tappable_logs);
+  // Draws the install status card at |y| when an install is running or has finished; returns the
+  // y below it (|y| itself when there is no card).
+  int DrawInstallCardLocked(int y);
+  // Starts a new row of the on-screen log; |continuation| marks a row that wraps the line above.
+  void NewTextRowLocked(bool continuation);
+  // The newest log lines, newest first, each with the rows it was wrapped into and its color.
+  struct LogLine {
+    std::vector<std::string> rows;
+    RgbaColor color;
+  };
+  std::vector<LogLine> RecentLogLinesLocked(size_t max_rows, bool skip_empty) const;
+  // Current progress bar position over the whole bar, 0.0 - 1.0.
+  float OverallProgressLocked() const;
 
   // Implementation of the draw functions in DrawInterface.
   void SetColor(UIElement e) const override;
@@ -644,6 +658,13 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   float progressScopeStart, progressScopeSize, progress;
   double progressScopeTime, progressScopeDuration;
 
+  // Install status card.
+  InstallState install_state_{ InstallState::NONE };
+  std::string install_detail_;
+  double install_start_time_{ 0 };
+  double install_end_time_{ 0 };
+  int install_drawn_second_{ -1 };
+
   // true when both graphics pages are the same (except for the progress bar).
   bool pagesIdentical;
 
@@ -652,6 +673,10 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   // Log text overlay, displayed when a magic key is pressed.
   char** text_;
   size_t text_col_, text_row_;
+  // text_cont_[row] is true when |row| continues the line above it (a wrapped line).
+  std::vector<bool>* text_cont_{ nullptr };
+  std::vector<bool> main_text_cont_;
+  std::vector<bool> file_viewer_text_cont_;
 
   bool show_text;
   bool show_text_ever;  // has show_text ever been true?

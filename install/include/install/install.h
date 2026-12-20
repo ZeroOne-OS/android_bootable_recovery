@@ -54,6 +54,13 @@ InstallResult InstallPackage(Package* package, const std::string_view package_id
                              bool should_wipe_cache, int retry_count,
                              Device* ui);
 
+// Prints why an install failed and what to do about it, and shows it on the install card.
+void ReportInstallFailure(RecoveryUI* ui, const std::string& reason, const std::string& hint);
+
+// Returns a short reason for an update_engine error code (system/update_engine/common/
+// error_code.h) and, in |hint|, what to do about it.
+std::string DescribeUpdateEngineError(int code, std::string* hint);
+
 // Verifies the package by ota keys. Returns true if the package is verified successfully,
 // otherwise returns false.
 bool verify_package(Package* package, RecoveryUI* ui);

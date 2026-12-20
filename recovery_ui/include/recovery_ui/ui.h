@@ -179,6 +179,14 @@ class RecoveryUI {
   // ShowProgress).
   virtual void SetProgress(float fraction) = 0;
 
+  // --- install status ---
+  enum class InstallState { NONE, RUNNING, SUCCESS, FAILED };
+
+  // Shows the state of the current (or last) package install: a card with the progress
+  // percentage, the elapsed time and |detail|, which names the running step or why the install
+  // failed. NONE hides the card.
+  virtual void SetInstallStatus(InstallState /* state */, const std::string& /* detail */) {}
+
   // --- text log ---
 
   virtual void ShowText(bool visible) = 0;

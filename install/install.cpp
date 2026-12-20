@@ -75,9 +75,6 @@ static constexpr int kRecoveryApiVersion = 3;
 // into target_files.zip. Assert the version defined in code and in Android.mk are consistent.
 static_assert(kRecoveryApiVersion == RECOVERY_API_VERSION, "Mismatching recovery API versions.");
 
-// Default allocation of progress bar segments to operations
-static constexpr int VERIFICATION_PROGRESS_TIME = 60;
-static constexpr float VERIFICATION_PROGRESS_FRACTION = 0.25;
 // The charater used to separate dynamic fingerprints. e.x. sargo|aosp-sargo
 #define FINGERPRING_SEPARATOR "|"
 static constexpr auto&& RELEASE_KEYS_TAG = "release-keys";
@@ -85,6 +82,119 @@ static constexpr auto&& RELEASE_KEYS_TAG = "release-keys";
 static constexpr size_t MEMORY_PACKAGE_LIMIT = 1024 * 1024;
 
 static std::condition_variable finish_log_temperature;
+
+// Why the running install failed, shown when it ends. The first, most specific reason wins.
+static std::string g_failure_reason;
+static std::string g_failure_hint;
+
+static void SetFailure(const std::string& reason, const std::string& hint) {
+  if (g_failure_reason.empty()) {
+    g_failure_reason = reason;
+    g_failure_hint = hint;
+  }
+}
+
+static constexpr const char* kRedownloadHint =
+    "Download the package again (compare its size or checksum with the release) and flash the "
+    "new copy.";
+static constexpr const char* kSlotHint =
+    "Reboot to recovery and flash again. If it keeps failing, an unfinished earlier update may "
+    "hold the other slot: Advanced > Switch slot, Reboot to recovery, then flash again.";
+
+void ReportInstallFailure(RecoveryUI* ui, const std::string& reason, const std::string& hint) {
+  ui->Print("\nInstall failed: %s\n", reason.c_str());
+  if (!hint.empty()) {
+    ui->Print("What to do: %s\n", hint.c_str());
+  }
+  ui->SetInstallStatus(RecoveryUI::InstallState::FAILED, reason);
+}
+
+std::string DescribeUpdateEngineError(int code, std::string* hint) {
+  std::string unused;
+  if (hint == nullptr) hint = &unused;
+  switch (code) {
+    case 9:  // kDownloadTransferError
+      *hint = "For adb sideload, keep the cable connected and the PC awake, try another cable or "
+              "port, and sideload again. For a file on storage, copy it again.";
+      return "Reading the package stopped part way.";
+    case 10:  // kPayloadHashMismatchError
+    case 11:  // kPayloadSizeMismatchError
+    case 13:  // kDownloadNewPartitionInfoError
+    case 21:  // kDownloadInvalidMetadataMagicString
+    case 23:  // kDownloadManifestParseError
+    case 27:  // kDownloadOperationHashVerificationError
+    case 28:  // kDownloadOperationExecutionError
+    case 29:  // kDownloadOperationHashMismatch
+    case 32:  // kDownloadInvalidMetadataSize
+    case 38:  // kDownloadOperationHashMissingError
+      *hint = kRedownloadHint;
+      return "The package is damaged or incomplete: its data does not match its checksums.";
+    case 12:  // kDownloadPayloadVerificationError
+    case 17:  // kSignedDeltaPayloadExpectedError
+    case 18:  // kDownloadPayloadPubKeyVerificationError
+    case 22:  // kDownloadSignatureMissingInManifest
+    case 24:  // kDownloadMetadataSignatureError
+    case 25:  // kDownloadMetadataSignatureVerificationError
+    case 26:  // kDownloadMetadataSignatureMismatch
+    case 33:  // kDownloadInvalidMetadataSignature
+    case 39:  // kDownloadMetadataSignatureMissingError
+      *hint = "Flash a package signed with the same key as this recovery (an official build with "
+              "the official recovery), or flash the recovery that came with this build first.";
+      return "The package is signed with a different key than this recovery accepts.";
+    case 6:  // kPayloadMismatchedType
+      *hint = "Use the full package instead of the incremental one.";
+      return "This incremental package does not match the installed build.";
+    case 44:  // kUnsupportedMajorPayloadVersion
+    case 45:  // kUnsupportedMinorPayloadVersion
+      *hint = "Update the recovery to the one from the same build, then flash again.";
+      return "The package was made for a newer recovery.";
+    case 51:  // kPayloadTimestampError
+      *hint = "Downgrading needs a clean start: Factory reset > Format data, then flash the "
+              "older build.";
+      return "The package is older than the installed build (downgrade).";
+    case 4:   // kFilesystemCopierError
+    case 7:   // kInstallDeviceOpenError
+    case 8:   // kKernelDeviceOpenError
+    case 14:  // kDownloadWriteError
+    case 15:  // kNewRootfsVerificationError
+    case 16:  // kNewKernelVerificationError
+    case 20:  // kDownloadStateInitializationError
+    case 47:  // kFilesystemVerifierError
+    case 56:  // kVerityCalculationError
+      *hint = kSlotHint;
+      return "Writing or checking the partitions of the other slot failed.";
+    case 60:  // kNotEnoughSpace
+      *hint = kSlotHint;
+      return "There is not enough free space in the super partition for the new build.";
+    case 5:   // kPostinstallRunnerError
+    case 63:  // kPostInstallMountError
+      *hint = kSlotHint;
+      return "The new build's post-install step failed.";
+    case 52:  // kUpdatedButNotActive
+      *hint = "Use Advanced > Switch slot, then reboot.";
+      return "The build was written but its slot could not be made active.";
+    case 61:  // kDeviceCorrupted
+      *hint = "Flash the full package again; if it repeats, flash the firmware and the build "
+              "with fastboot.";
+      return "A partition failed verification (the device reports corruption).";
+    case 64:  // kOverlayfsenabledError
+      *hint = "Boot the system, run 'adb enable-verity', reboot, then flash again.";
+      return "Overlayfs from 'adb remount' is still active.";
+    case 65:  // kUpdateProcessing
+      *hint = kSlotHint;
+      return "Another update is still being processed.";
+    case 66:  // kUpdateAlreadyInstalled
+      *hint = "Reboot to start it.";
+      return "This build is already installed in the other slot.";
+    case 48:  // kUserCanceled
+      *hint = "Flash again.";
+      return "The install was cancelled.";
+    default:
+      *hint = kSlotHint;
+      return android::base::StringPrintf("The installer reported an unexpected error (code %d).",
+                                         code);
+  }
+}
 static bool isInStringList(const std::string& target_token, const std::string& str_list,
                            const std::string& deliminator);
 
@@ -164,6 +274,9 @@ static bool CheckAbSpecificMetadata(const std::map<std::string, std::string>& me
   if (!pkg_pre_build.empty() && pkg_pre_build != device_pre_build) {
     LOG(ERROR) << "Package is for source build " << pkg_pre_build << " but expected "
                << device_pre_build;
+    SetFailure("This incremental package needs build " + pkg_pre_build + ", but build " +
+                   device_pre_build + " is installed.",
+               "Use the full package instead of the incremental one.");
     return false;
   }
 
@@ -173,6 +286,9 @@ static bool CheckAbSpecificMetadata(const std::map<std::string, std::string>& me
       !isInStringList(device_fingerprint, pkg_pre_build_fingerprint, FINGERPRING_SEPARATOR)) {
     LOG(ERROR) << "Package is for source build " << pkg_pre_build_fingerprint << " but expected "
                << device_fingerprint;
+    SetFailure("This incremental package was made for another installed build (" +
+                   pkg_pre_build_fingerprint + ").",
+               "Use the full package instead of the incremental one.");
     return false;
   }
 
@@ -201,6 +317,10 @@ static bool CheckAbSpecificMetadata(const std::map<std::string, std::string>& me
 
   if (!spl_downgrade_approved && undeclared_downgrade &&
       !(ui->IsTextVisible() && ask_to_continue_downgrade(ui->GetDevice()))) {
+    SetFailure("The package is older than the installed build (downgrade), and the downgrade "
+               "was not confirmed.",
+               "To downgrade, use Factory reset > Format data first, flash again and confirm "
+               "the downgrade when asked.");
     return false;
   }
 
@@ -219,6 +339,9 @@ bool CheckPackageMetadata(const std::map<std::string, std::string>& metadata, Ot
   if (package_ota_type != expected_ota_type) {
     LOG(ERROR) << "Unexpected ota package type, expects " << expected_ota_type << ", actual "
                << package_ota_type;
+    SetFailure("This is not a " + expected_ota_type + " OTA package (its type is '" +
+                   (package_ota_type.empty() ? "unknown" : package_ota_type) + "').",
+               "Use the full package made for this device.");
     return false;
   }
 
@@ -227,6 +350,9 @@ bool CheckPackageMetadata(const std::map<std::string, std::string>& metadata, Ot
   // device name can be a | separated list, so need to check
   if (pkg_device.empty() || !isInStringList(device, pkg_device, FINGERPRING_SEPARATOR ":" ",")) {
     LOG(ERROR) << "Package is for product " << pkg_device << " but expected " << device;
+    SetFailure("This package is for '" + (pkg_device.empty() ? "an unknown device" : pkg_device) +
+                   "', but this device is '" + device + "'.",
+               "Download the build made for " + device + ".");
     return false;
   }
 
@@ -245,6 +371,8 @@ bool CheckPackageMetadata(const std::map<std::string, std::string>& metadata, Ot
     }
     if (!serial_number_match) {
       LOG(ERROR) << "Package is for serial " << pkg_serial_no;
+      SetFailure("This package is locked to another device's serial number.",
+                 "Use a package that is not tied to a serial number.");
       return false;
     }
   } else if (ota_type == OtaType::BRICK) {
@@ -305,6 +433,8 @@ bool SetUpAbUpdateCommands(const std::string& package, ZipArchiveHandle zip, int
   // in the zip file.
   const auto payload_properties = ExtractPayloadProperties(zip);
   if (payload_properties.empty()) {
+    SetFailure("The package is incomplete: payload_properties.txt is missing or unreadable.",
+               kRedownloadHint);
     return false;
   }
 
@@ -312,6 +442,7 @@ bool SetUpAbUpdateCommands(const std::string& package, ZipArchiveHandle zip, int
   ZipEntry64 payload_entry;
   if (FindEntry(zip, AB_OTA_PAYLOAD, &payload_entry) != 0) {
     LOG(ERROR) << "Failed to find " << AB_OTA_PAYLOAD;
+    SetFailure("The package is incomplete: payload.bin is missing.", kRedownloadHint);
     return false;
   }
   long payload_offset = payload_entry.offset;
@@ -334,6 +465,9 @@ bool SetUpNonAbUpdateCommands(const std::string& package, ZipArchiveHandle zip, 
   ZipEntry64 binary_entry;
   if (FindEntry(zip, UPDATE_BINARY_NAME, &binary_entry) != 0) {
     LOG(ERROR) << "Failed to find update binary " << UPDATE_BINARY_NAME;
+    SetFailure("This zip has no installer (META-INF/com/google/android/update-binary), so it "
+               "is not a flashable zip.",
+               "Check that you picked the right file; a ROM, GApps or Magisk zip has one.");
     return false;
   }
 
@@ -348,6 +482,7 @@ bool SetUpNonAbUpdateCommands(const std::string& package, ZipArchiveHandle zip, 
 
   if (auto error = ExtractEntryToFile(zip, &binary_entry, fd); error != 0) {
     LOG(ERROR) << "Failed to extract " << UPDATE_BINARY_NAME << ": " << ErrorCodeString(error);
+    SetFailure("The zip's installer could not be extracted; the zip is damaged.", kRedownloadHint);
     return false;
   }
 
@@ -394,12 +529,22 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   auto ui = device->GetUI();
   std::map<std::string, std::string> metadata;
   auto zip = package->GetZipArchiveHandle();
+  if (zip == nullptr) {
+    // Signature verification is off, so nothing else has opened the zip yet.
+    log_buffer->push_back(android::base::StringPrintf("error: %d", kZipOpenFailure));
+    SetFailure("This file is not a valid zip, or it is incomplete (a download that was cut off).",
+               kRedownloadHint);
+    return INSTALL_CORRUPT;
+  }
   bool has_metadata = ReadMetadataFromPackage(zip, &metadata);
 
   const bool package_is_ab = has_metadata && get_value(metadata, "ota-type") == OtaTypeToString(OtaType::AB);
   if (package_is_ab && !IsCancelUpdateSafe(device)) {
     if (!IsCancelUpdateSafe(device)) {
       if (!ask_to_cancel_ota(device)) {
+        SetFailure("Cancelled: an earlier update is still in progress on this device.",
+                   "Boot the system once so it can finish, or flash again and choose Continue "
+                   "to overwrite it.");
         return INSTALL_ERROR;
       }
     }
@@ -415,7 +560,9 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
         return WipeAbDevice(device, memory_package.get()) ? INSTALL_SUCCESS : INSTALL_ERROR;
       }
     }
-    return WipeAbDevice(device, package) ? INSTALL_SUCCESS : INSTALL_ERROR;
+    if (WipeAbDevice(device, package)) return INSTALL_SUCCESS;
+    SetFailure("Wiping the device with this package failed.", "See the lines above.");
+    return INSTALL_ERROR;
   }
   bool device_supports_ab = android::base::GetBoolProperty("ro.build.ab_update", false);
   bool ab_device_supports_nonab = true;
@@ -427,12 +574,19 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
       android::base::GetBoolProperty("persist.vendor.recovery_allow_spl_downgrade", false);
   const auto current_spl = android::base::GetProperty("ro.build.version.security_patch", "");
   if (ViolatesSPLDowngrade(zip, current_spl)) {
+    const auto pkg_spl = get_value(metadata, "post-security-patch-level");
     if (!allow_spl_downgrade || !ui->IsTextVisible()) {
       LOG(ERROR) << "Denying OTA because it's SPL downgrade";
+      SetFailure("The package's security patch (" + pkg_spl + ") is older than the installed one (" +
+                     current_spl + "). Recovery blocks security patch downgrades.",
+                 "Flash a build with the same or a newer security patch.");
       return INSTALL_ERROR;
     }
     if (!ask_to_continue_spl_downgrade(device)) {
       LOG(ERROR) << "User denied SPL downgrade";
+      SetFailure("Cancelled: the security patch downgrade (" + current_spl + " to " + pkg_spl +
+                     ") was not confirmed.",
+                 "");
       return INSTALL_ERROR;
     }
     spl_downgrade_approved = true;
@@ -443,6 +597,10 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
     if (ask_to_ab_reboot(device)) {
       return INSTALL_REBOOT_RECOVERY;
     }
+    SetFailure("A build was already installed to the other slot in this session, so this zip "
+               "would go to the wrong slot.",
+               "Advanced > Reboot to recovery first (recovery then runs from the new slot), "
+               "then flash this zip.");
     return INSTALL_ERROR;
   }
 
@@ -457,6 +615,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   if (package_is_ab || device_only_supports_ab) {
     if (!CheckPackageMetadata(metadata, OtaType::AB, ui, spl_downgrade_approved)) {
       log_buffer->push_back(android::base::StringPrintf("error: %d", kUpdateBinaryCommandFailure));
+      SetFailure("The package does not match this device or build.", "See the lines above.");
       return INSTALL_ERROR;
     }
   }
@@ -467,6 +626,8 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   } else if (package_is_ab && device_supports_virtual_ab && logical_partitions_mapped()) {
     LOG(ERROR) << "Logical partitions are mapped. "
                << "Please reboot recovery before installing an OTA update.";
+    SetFailure("Partitions are still mapped from an earlier step in this session.",
+               "Advanced > Reboot to recovery, then flash again.");
     return INSTALL_ERROR;
   }
 
@@ -522,6 +683,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
               : SetUpNonAbUpdateCommands(package_path, zip, retry_count, pipe_write.get(), &args);
       !setup_result) {
     log_buffer->push_back(android::base::StringPrintf("error: %d", kUpdateBinaryCommandFailure));
+    SetFailure("The installer could not be prepared.", kRedownloadHint);
     return INSTALL_CORRUPT;
   }
 
@@ -529,6 +691,7 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   if (pid == -1) {
     PLOG(ERROR) << "Failed to fork update binary";
     log_buffer->push_back(android::base::StringPrintf("error: %d", kForkUpdateBinaryFailure));
+    SetFailure("The installer could not be started.", "Reboot to recovery and flash again.");
     return INSTALL_ERROR;
   }
 
@@ -552,6 +715,15 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
 
   *wipe_cache = false;
   bool retry_update = false;
+  // update_engine_sideload reports a failure as "ui_print Error applying update: <code> (...)".
+  int update_engine_error = -1;
+  // Installer scripts that never send "progress" get an open-ended bar until they do.
+  bool progress_scope = false;
+  if (package_is_ab) {
+    ui->SetInstallStatus(RecoveryUI::InstallState::RUNNING, "Starting update_engine");
+  } else {
+    ui->SetInstallStatus(RecoveryUI::InstallState::RUNNING, "Running the zip's installer script");
+  }
 
   char buffer[1024];
   FILE* from_child = android::base::Fdopen(std::move(pipe_read), "r");
@@ -570,7 +742,8 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
       int seconds;
       if (tokens.size() == 2 && android::base::ParseDouble(tokens[0].c_str(), &fraction) &&
           android::base::ParseInt(tokens[1], &seconds)) {
-        ui->ShowProgress(fraction * (1 - VERIFICATION_PROGRESS_FRACTION), seconds);
+        ui->ShowProgress(fraction, seconds);
+        progress_scope = true;
       } else {
         LOG(ERROR) << "invalid \"progress\" parameters: " << line;
       }
@@ -578,6 +751,10 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
       std::vector<std::string> tokens = android::base::Split(args, " ");
       double fraction;
       if (tokens.size() == 1 && android::base::ParseDouble(tokens[0].c_str(), &fraction)) {
+        if (!progress_scope) {
+          ui->ShowProgress(1.0, 0);
+          progress_scope = true;
+        }
         ui->SetProgress(fraction);
       } else {
         LOG(ERROR) << "invalid \"set_progress\" parameters: " << line;
@@ -587,6 +764,20 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
       args = line.substr(space + 1);
       ui->PrintOnScreenOnly("%s", args.c_str());
       fflush(stdout);
+      if (package_is_ab) {
+        static constexpr const char* kUpdateEngineError = "Error applying update: ";
+        if (android::base::StartsWith(args, kUpdateEngineError)) {
+          std::string code = args.substr(strlen(kUpdateEngineError));
+          code = code.substr(0, code.find_first_not_of("0123456789"));
+          if (!android::base::ParseInt(code, &update_engine_error)) update_engine_error = -1;
+        } else if (android::base::StartsWith(args, "Step 1/2")) {
+          ui->SetInstallStatus(RecoveryUI::InstallState::RUNNING,
+                               "Step 1 of 2: writing the new build to the other slot");
+        } else if (android::base::StartsWith(args, "Step 2/2")) {
+          ui->SetInstallStatus(RecoveryUI::InstallState::RUNNING,
+                               "Step 2 of 2: verifying and finalizing the other slot");
+        }
+      }
     } else if (command == "wipe_cache") {
       *wipe_cache = true;
     } else if (command == "clear_display") {
@@ -624,10 +815,29 @@ static InstallResult TryUpdateBinary(Package* package, bool* wipe_cache,
   if (WIFEXITED(status)) {
     if (WEXITSTATUS(status) != EXIT_SUCCESS) {
       LOG(ERROR) << "Error in " << package_path << " (status " << WEXITSTATUS(status) << ")";
+      if (update_engine_error >= 0) {
+        std::string hint;
+        std::string reason = DescribeUpdateEngineError(update_engine_error, &hint);
+        SetFailure(reason + android::base::StringPrintf(" (update_engine error %d)",
+                                                        update_engine_error),
+                   hint);
+      } else if (package_is_ab) {
+        SetFailure(android::base::StringPrintf("update_engine stopped with status %d.",
+                                               WEXITSTATUS(status)),
+                   kSlotHint);
+      } else {
+        SetFailure(android::base::StringPrintf("The zip's installer script stopped with an error "
+                                               "(exit code %d).",
+                                               WEXITSTATUS(status)),
+                   "Its own message is in the lines above. Check that the zip is meant for this "
+                   "device and this Android version.");
+      }
       return INSTALL_ERROR;
     }
   } else if (WIFSIGNALED(status)) {
     LOG(ERROR) << "Error in " << package_path << " (killed by signal " << WTERMSIG(status) << ")";
+    SetFailure(android::base::StringPrintf("The installer crashed (signal %d).", WTERMSIG(status)),
+               "Flash again; if it repeats, download the package again.");
     return INSTALL_ERROR;
   } else {
     LOG(FATAL) << "Invalid status code " << status;
@@ -648,9 +858,10 @@ static InstallResult VerifyAndInstallPackage(Package* package, bool* wipe_cache,
                                              int* max_temperature, Device* device) {
   auto ui = device->GetUI();
   ui->SetBackground(RecoveryUI::INSTALLING_UPDATE);
-  // Give verification half the progress bar...
-  ui->SetProgressType(RecoveryUI::DETERMINATE);
-  ui->ShowProgress(VERIFICATION_PROGRESS_FRACTION, VERIFICATION_PROGRESS_TIME);
+  // Signature verification below is disabled, so it gets no share of the progress bar: the bar
+  // and its percentage follow the installer alone. It is open-ended until the installer sends
+  // its first "progress" command.
+  ui->SetProgressType(RecoveryUI::INDETERMINATE);
 
   /*
   if (!verify_package(package, ui)) {
@@ -686,15 +897,22 @@ InstallResult InstallPackage(Package* package, const std::string_view package_id
   InstallResult result;
   std::vector<std::string> log_buffer;
 
+  g_failure_reason.clear();
+  g_failure_hint.clear();
+  ui->SetInstallStatus(RecoveryUI::InstallState::RUNNING, "Opening the package");
+
   ui->Print("Supported API: %d\n", kRecoveryApiVersion);
 
   ui->Print("Finding update package...\n");
   LOG(INFO) << "Update package id: " << package_id;
   if (!package) {
     log_buffer.push_back(android::base::StringPrintf("error: %d", kMapFileFailure));
+    SetFailure("The package could not be opened.", kRedownloadHint);
     result = INSTALL_CORRUPT;
   } else if (setup_install_mounts() != 0) {
     LOG(ERROR) << "failed to set up expected mounts for install; aborting";
+    SetFailure("The partitions needed for the install could not be mounted.",
+               "Reboot to recovery and flash again.");
     result = INSTALL_ERROR;
   } else {
     bool updater_wipe_cache = false;
@@ -757,8 +975,33 @@ InstallResult InstallPackage(Package* package, const std::string_view package_id
 
   if (result == INSTALL_SUCCESS && should_wipe_cache) {
     if (!WipeCache(ui, nullptr)) {
+      SetFailure("The package was installed, but wiping /cache afterwards failed.",
+                 "Wipe cache from the menu.");
       result = INSTALL_ERROR;
     }
+  }
+
+  switch (result) {
+    case INSTALL_SUCCESS:
+    case INSTALL_REBOOT_RECOVERY:
+      ui->SetInstallStatus(RecoveryUI::InstallState::SUCCESS,
+                           android::base::StringPrintf("Finished in %d:%02d. Reboot to start it.",
+                                                       time_total / 60, time_total % 60));
+      break;
+    case INSTALL_RETRY:
+      ui->SetInstallStatus(RecoveryUI::InstallState::RUNNING,
+                           "The installer asked for a retry; rebooting to try again");
+      break;
+    case INSTALL_ERROR:
+    case INSTALL_CORRUPT:
+      ReportInstallFailure(ui,
+                           g_failure_reason.empty() ? "The install stopped with an error."
+                                                    : g_failure_reason,
+                           g_failure_reason.empty() ? "See the lines above." : g_failure_hint);
+      break;
+    default:
+      ui->SetInstallStatus(RecoveryUI::InstallState::NONE, "");
+      break;
   }
 
   return result;
